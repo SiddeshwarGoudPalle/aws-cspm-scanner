@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Small read-only AWS CSPM scanner.
 
 Checks:
@@ -102,9 +101,8 @@ def check_iam_mfa(session):
 def check_cloudtrail(session):
     ct = session.client("cloudtrail")
     for t in ct.describe_trails()["trailList"]:
-        if t.get("IsMultiRegionTrail"):
-            if ct.get_trail_status(Name=t["TrailARN"]).get("IsLogging"):
-                return []
+        if t.get("IsMultiRegionTrail") and ct.get_trail_status(Name=t["TrailARN"]).get("IsLogging"):
+            return []
     return [finding("CT-001", "HIGH", "account", "no active multi-region CloudTrail trail")]
 
 
