@@ -7,12 +7,12 @@ from unittest.mock import MagicMock, patch
 
 from botocore.exceptions import ClientError
 
-import scanner
-from scanner import (
+from cspm_scanner import (
     check_cloudtrail,
     check_iam_mfa,
     check_s3,
     check_security_groups,
+    cli,
     finding,
     pab_is_complete,
     sg_exposed_ports,
@@ -234,8 +234,8 @@ class MainTests(unittest.TestCase):
             out_path = os.path.join(tmp, "findings.json")
             argv = ["scanner.py", "--output", out_path, "--region", "eu-west-1"]
             with patch.object(sys, "argv", argv), \
-                 patch.object(scanner.boto3, "Session", return_value=fake_session):
-                rc = scanner.main()
+                 patch.object(cli.boto3, "Session", return_value=fake_session):
+                rc = cli.main()
             self.assertEqual(rc, 1)  # HIGH findings present
             with open(out_path) as f:
                 report = json.load(f)
@@ -256,8 +256,8 @@ class MainTests(unittest.TestCase):
             out_path = os.path.join(tmp, "findings.json")
             argv = ["scanner.py", "--output", out_path]
             with patch.object(sys, "argv", argv), \
-                 patch.object(scanner.boto3, "Session", return_value=fake_session):
-                rc = scanner.main()
+                 patch.object(cli.boto3, "Session", return_value=fake_session):
+                rc = cli.main()
             self.assertEqual(rc, 0)
             with open(out_path) as f:
                 self.assertEqual(json.load(f)["count"], 0)
@@ -269,8 +269,8 @@ class MainTests(unittest.TestCase):
             out_path = os.path.join(tmp, "findings.json")
             argv = ["scanner.py", "--output", out_path]
             with patch.object(sys, "argv", argv), \
-                 patch.object(scanner.boto3, "Session", return_value=broken):
-                rc = scanner.main()
+                 patch.object(cli.boto3, "Session", return_value=broken):
+                rc = cli.main()
             self.assertEqual(rc, 0)  # INFO-only findings
             with open(out_path) as f:
                 checks = {x["check"] for x in json.load(f)["findings"]}
