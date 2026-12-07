@@ -28,7 +28,7 @@ jobs:
         run: ruff check .
 
       - name: Security scan (bandit)
-        run: bandit -q -r scanner.py
+        run: bandit -q -r cspm_scanner scanner.py
 
       - name: Tests with coverage gate
-        run: pytest --cov=scanner --cov-fail-under=80 -v
+        run: pytest --cov=cspm_scanner --cov=scanner --cov-fail-under=80 -v
