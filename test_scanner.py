@@ -9,7 +9,9 @@ from botocore.exceptions import ClientError
 
 from cspm_scanner import (
     check_cloudtrail,
+    check_ebs_encryption,
     check_iam_mfa,
+    check_rds_encryption,
     check_s3,
     check_security_groups,
     cli,
@@ -52,13 +54,29 @@ class FakeS3:
 
 
 class FakeEC2:
-    def __init__(self, security_groups):
+    def __init__(self, security_groups, volumes=None):
         self.security_groups = security_groups
+        self.volumes = volumes or []
 
     def get_paginator(self, name):
-        assert name == "describe_security_groups"
         paginator = MagicMock()
-        paginator.paginate.return_value = [{"SecurityGroups": self.security_groups}]
+        if name == "describe_security_groups":
+            paginator.paginate.return_value = [{"SecurityGroups": self.security_groups}]
+        elif name == "describe_volumes":
+            paginator.paginate.return_value = [{"Volumes": self.volumes}]
+        else:
+            raise AssertionError(name)
+        return paginator
+
+
+class FakeRDS:
+    def __init__(self, instances):
+        self.instances = instances
+
+    def get_paginator(self, name):
+        assert name == "describe_db_instances"
+        paginator = MagicMock()
+        paginator.paginate.return_value = [{"DBInstances": self.instances}]
         return paginator
 
 
@@ -185,6 +203,34 @@ class CheckSecurityGroupTests(unittest.TestCase):
         self.assertEqual(check_security_groups(session_with(ec2=FakeEC2(sgs))), [])
 
 
+class CheckEbsEncryptionTests(unittest.TestCase):
+    def test_unencrypted_volume_flagged_medium(self):
+        ec2 = FakeEC2([], volumes=[{"VolumeId": "vol-1", "Encrypted": False}])
+        out = check_ebs_encryption(session_with(ec2=ec2))
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["check"], "EBS-001")
+        self.assertEqual(out[0]["severity"], "MEDIUM")
+        self.assertEqual(out[0]["resource"], "vol-1")
+
+    def test_encrypted_volume_skipped(self):
+        ec2 = FakeEC2([], volumes=[{"VolumeId": "vol-2", "Encrypted": True}])
+        self.assertEqual(check_ebs_encryption(session_with(ec2=ec2)), [])
+
+
+class CheckRdsEncryptionTests(unittest.TestCase):
+    def test_unencrypted_instance_flagged_medium(self):
+        rds = FakeRDS([{"DBInstanceIdentifier": "db-1", "StorageEncrypted": False}])
+        out = check_rds_encryption(session_with(rds=rds))
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["check"], "RDS-001")
+        self.assertEqual(out[0]["severity"], "MEDIUM")
+        self.assertEqual(out[0]["resource"], "db-1")
+
+    def test_encrypted_instance_skipped(self):
+        rds = FakeRDS([{"DBInstanceIdentifier": "db-2", "StorageEncrypted": True}])
+        self.assertEqual(check_rds_encryption(session_with(rds=rds)), [])
+
+
 class CheckIamMfaTests(unittest.TestCase):
     def test_console_user_without_mfa_flagged(self):
         iam = FakeIAM(users=["alice", "bob", "carol"],
@@ -227,6 +273,7 @@ class MainTests(unittest.TestCase):
         fake_session = session_with(
             s3=FakeS3({"open": None}),
             ec2=FakeEC2([]),
+            rds=FakeRDS([]),
             iam=FakeIAM(users=[], console_users=set(), mfa_users=set()),
             cloudtrail=FakeCloudTrail([], logging_arns=set()),
         )
@@ -247,6 +294,7 @@ class MainTests(unittest.TestCase):
         fake_session = session_with(
             s3=FakeS3({}),
             ec2=FakeEC2([]),
+            rds=FakeRDS([]),
             iam=FakeIAM(users=[], console_users=set(), mfa_users=set()),
             cloudtrail=FakeCloudTrail(
                 [{"TrailARN": "arn:1", "IsMultiRegionTrail": True}],
