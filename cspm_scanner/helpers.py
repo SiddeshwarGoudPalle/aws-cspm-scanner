@@ -4,10 +4,12 @@ SENSITIVE_PORTS = {22: "SSH", 3389: "RDP", 3306: "MySQL", 5432: "PostgreSQL",
                    1433: "MSSQL", 6379: "Redis", 27017: "MongoDB"}
 PAB_KEYS = ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")
 
-# check id -> (module-level check function name, short title), filled in checks.py
+# check id -> short title
 CHECKS = {
     "S3-001": "bucket without a full public access block",
     "EC2-001": "security group open to the internet on a sensitive port",
+    "EBS-001": "EBS volume without encryption at rest",
+    "RDS-001": "RDS instance without storage encryption",
     "IAM-001": "console user without MFA",
     "CT-001": "no active multi-region CloudTrail trail",
 }
