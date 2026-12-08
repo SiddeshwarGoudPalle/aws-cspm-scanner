@@ -34,6 +34,28 @@ def check_security_groups(session):
     return out
 
 
+def check_ebs_encryption(session):
+    ec2 = session.client("ec2")
+    out = []
+    for page in ec2.get_paginator("describe_volumes").paginate():
+        for vol in page["Volumes"]:
+            if not vol.get("Encrypted"):
+                out.append(finding("EBS-001", "MEDIUM", vol["VolumeId"],
+                                   "EBS volume is not encrypted"))
+    return out
+
+
+def check_rds_encryption(session):
+    rds = session.client("rds")
+    out = []
+    for page in rds.get_paginator("describe_db_instances").paginate():
+        for db in page["DBInstances"]:
+            if not db.get("StorageEncrypted"):
+                out.append(finding("RDS-001", "MEDIUM", db["DBInstanceIdentifier"],
+                                   "RDS instance storage is not encrypted"))
+    return out
+
+
 def check_iam_mfa(session):
     iam = session.client("iam")
     out = []
@@ -59,4 +81,5 @@ def check_cloudtrail(session):
     return [finding("CT-001", "HIGH", "account", "no active multi-region CloudTrail trail")]
 
 
-ALL_CHECKS = (check_s3, check_security_groups, check_iam_mfa, check_cloudtrail)
+ALL_CHECKS = (check_s3, check_security_groups, check_ebs_encryption,
+              check_rds_encryption, check_iam_mfa, check_cloudtrail)
