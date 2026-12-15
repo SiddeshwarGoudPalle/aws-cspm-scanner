@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import sys
@@ -19,6 +21,16 @@ from cspm_scanner import (
     pab_is_complete,
     sg_exposed_ports,
 )
+from cspm_scanner import config as config_mod
+
+
+def run_main(func, argv):
+    """Run a CLI main() with a patched argv, capturing stdout."""
+    out = io.StringIO()
+    with patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
+        rc = func()
+    return rc, out.getvalue()
+
 
 FULL_PAB = {"BlockPublicAcls": True, "IgnorePublicAcls": True,
             "BlockPublicPolicy": True, "RestrictPublicBuckets": True}
@@ -323,6 +335,165 @@ class MainTests(unittest.TestCase):
             with open(out_path) as f:
                 checks = {x["check"] for x in json.load(f)["findings"]}
             self.assertEqual(checks, {"ERROR"})
+
+
+class SummariseTests(unittest.TestCase):
+    def test_empty_report_has_every_severity_at_zero(self):
+        self.assertEqual(cli.summarise([]),
+                         {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "INFO": 0})
+
+    def test_counts_grouped_by_severity(self):
+        findings = [finding("S3-001", "HIGH", "b", "m"),
+                    finding("CT-001", "HIGH", "account", "m"),
+                    finding("EBS-001", "MEDIUM", "vol", "m"),
+                    finding("ERROR", "INFO", "S3-001", "m")]
+        summary = cli.summarise(findings)
+        self.assertEqual(summary["HIGH"], 2)
+        self.assertEqual(summary["MEDIUM"], 1)
+        self.assertEqual(summary["INFO"], 1)
+        self.assertEqual(summary["CRITICAL"], 0)
+
+    def test_unknown_severity_is_counted(self):
+        summary = cli.summarise([{"check": "X", "severity": "WEIRD", "resource": "r", "message": "m"}])
+        self.assertEqual(summary["WEIRD"], 1)
+
+
+class ConfigFileTests(unittest.TestCase):
+    def write(self, tmp, text):
+        path = os.path.join(tmp, "cspm.json")
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def test_full_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = config_mod.load_config(
+                self.write(tmp, '{"region": "eu-west-1", "output": "out.json", "checks": {"EBS-001": false}}'))
+        self.assertEqual(cfg, {"region": "eu-west-1", "output": "out.json", "checks": {"EBS-001": False}})
+
+    def test_empty_object_gives_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = config_mod.load_config(self.write(tmp, "{}"))
+        self.assertEqual(cfg, {"region": None, "output": None, "checks": {}})
+
+    def test_unknown_key_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(tmp, '{"regions": "eu-west-1"}')
+            with self.assertRaises(config_mod.ConfigError):
+                config_mod.load_config(path)
+
+    def test_unknown_check_id_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(tmp, '{"checks": {"S3-999": true}}')
+            with self.assertRaises(config_mod.ConfigError):
+                config_mod.load_config(path)
+
+    def test_non_boolean_check_value_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(tmp, '{"checks": {"S3-001": "yes"}}')
+            with self.assertRaises(config_mod.ConfigError):
+                config_mod.load_config(path)
+
+    def test_invalid_json_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(tmp, "{not json")
+            with self.assertRaises(config_mod.ConfigError):
+                config_mod.load_config(path)
+
+    def test_missing_file_rejected(self):
+        with self.assertRaises(config_mod.ConfigError):
+            config_mod.load_config("/nonexistent/cspm.json")
+
+    def test_non_object_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(tmp, "[]")
+            with self.assertRaises(config_mod.ConfigError):
+                config_mod.load_config(path)
+
+    def test_checks_must_be_object(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(tmp, '{"checks": []}')
+            with self.assertRaises(config_mod.ConfigError):
+                config_mod.load_config(path)
+
+
+class CliConfigTests(unittest.TestCase):
+    def write_config(self, tmp, text):
+        path = os.path.join(tmp, "cspm.json")
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def clean_session(self, buckets=None):
+        return session_with(
+            s3=FakeS3(buckets if buckets is not None else {}),
+            ec2=FakeEC2([]),
+            rds=FakeRDS([]),
+            iam=FakeIAM(users=[], console_users=set(), mfa_users=set()),
+            cloudtrail=FakeCloudTrail([{"TrailARN": "arn:1", "IsMultiRegionTrail": True}], {"arn:1"}),
+        )
+
+    def test_config_disables_a_check(self):
+        fake = self.clean_session({"open-bucket": None})  # would be an S3-001 HIGH
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self.write_config(tmp, '{"checks": {"S3-001": false}}')
+            out_path = os.path.join(tmp, "findings.json")
+            with patch.object(cli.boto3, "Session", return_value=fake):
+                rc, out = run_main(cli.main, ["scanner.py", "--config", cfg, "--output", out_path])
+            with open(out_path) as f:
+                report = json.load(f)
+        self.assertEqual(rc, 0)
+        self.assertEqual(report["findings"], [])
+        self.assertEqual(report["checks_skipped"], ["S3-001"])
+        self.assertIn("checks skipped by config: S3-001", out)
+
+    def test_enabled_check_still_runs(self):
+        fake = self.clean_session({"open-bucket": None})
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self.write_config(tmp, '{"checks": {"S3-001": true}}')
+            out_path = os.path.join(tmp, "findings.json")
+            with patch.object(cli.boto3, "Session", return_value=fake):
+                rc, _ = run_main(cli.main, ["scanner.py", "--config", cfg, "--output", out_path])
+            with open(out_path) as f:
+                report = json.load(f)
+        self.assertEqual(rc, 1)
+        self.assertEqual(report["summary"]["HIGH"], 1)
+        self.assertEqual(report["checks_skipped"], [])
+
+    def test_config_supplies_region_and_output(self):
+        fake = self.clean_session()
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = os.path.join(tmp, "from-config.json")
+            cfg = self.write_config(tmp, json.dumps({"region": "eu-central-1", "output": out_path}))
+            with patch.object(cli.boto3, "Session", return_value=fake):
+                rc, out = run_main(cli.main, ["scanner.py", "--config", cfg])
+            self.assertTrue(os.path.exists(out_path))
+            with open(out_path) as f:
+                report = json.load(f)
+        self.assertEqual(rc, 0)
+        self.assertEqual(report["region"], "eu-central-1")
+        self.assertIn("severity summary:", out)
+        self.assertEqual(report["summary"]["HIGH"], 0)
+
+    def test_cli_flags_override_config(self):
+        fake = self.clean_session()
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = os.path.join(tmp, "cli.json")
+            cfg = self.write_config(tmp, '{"region": "eu-central-1", "output": "ignored.json"}')
+            with patch.object(cli.boto3, "Session", return_value=fake):
+                run_main(cli.main, ["scanner.py", "--config", cfg,
+                                    "--region", "us-west-2", "--output", out_path])
+            with open(out_path) as f:
+                report = json.load(f)
+        self.assertEqual(report["region"], "us-west-2")
+
+    def test_bad_config_exits_without_writing_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self.write_config(tmp, '{"nope": 1}')
+            out_path = os.path.join(tmp, "never.json")
+            with self.assertRaises(SystemExit):
+                run_main(cli.main, ["scanner.py", "--config", cfg, "--output", out_path])
+            self.assertFalse(os.path.exists(out_path))
 
 
 if __name__ == "__main__":
