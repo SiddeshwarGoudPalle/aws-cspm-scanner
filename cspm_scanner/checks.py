@@ -81,5 +81,14 @@ def check_cloudtrail(session):
     return [finding("CT-001", "HIGH", "account", "no active multi-region CloudTrail trail")]
 
 
-ALL_CHECKS = (check_s3, check_security_groups, check_ebs_encryption,
-              check_rds_encryption, check_iam_mfa, check_cloudtrail)
+# Check id -> function, so a config file can turn individual checks off.
+CHECK_FUNCTIONS = {
+    "S3-001": check_s3,
+    "EC2-001": check_security_groups,
+    "EBS-001": check_ebs_encryption,
+    "RDS-001": check_rds_encryption,
+    "IAM-001": check_iam_mfa,
+    "CT-001": check_cloudtrail,
+}
+
+ALL_CHECKS = tuple(CHECK_FUNCTIONS.values())
